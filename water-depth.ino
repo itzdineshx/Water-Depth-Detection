@@ -1,370 +1,476 @@
-#include <ESP8266WiFi.h>
-#include <WiFiClientSecure.h>
-#include <PubSubClient.h>
-#include <ArduinoJson.h>
-#include <Servo.h>
+/*
+====================================================================
+ SMART WATER DEPTH DETECTION SYSTEM
+====================================================================
 
-// ================= WIFI =================
-const char* WIFI_SSID = "zoro5g";
-const char* WIFI_PASSWORD = "098098098";
+COMPONENTS
 
-// ================= MQTT =================
-const char* MQTT_HOST = "e5c35c674acb4ec6bdb8514fa465cfa6.s1.eu.hivemq.cloud";
-const uint16_t MQTT_PORT = 8883;
+1. Arduino UNO
+2. HC-SR04 Ultrasonic Sensor
+3. HC-05 Bluetooth Module
+4. Active Buzzer
+5. Relay Module
+6. Pump/Motor
+7. Green LED
+8. Yellow LED
+9. Red LED
+10. Water Tank
 
-const char* MQTT_USER = "Zayma";
-const char* MQTT_PASSWORD = "Reddragon123";
+====================================================================
+PIN CONNECTIONS
+====================================================================
 
-const char* TOPIC_CONTROL = "zara/home/control";
-const char* TOPIC_STATUS = "zara/home/status";
+HC-SR04
+VCC  -> 5V
+GND  -> GND
+TRIG -> D7
+ECHO -> D6
 
-// TLS
-const bool MQTT_USE_TLS = true;
+BUZZER
++ -> D3
+- -> GND
 
-// ================= PINS =================
-// NodeMCU Pins
+RELAY
+IN -> D4
+VCC -> 5V
+GND -> GND
 
-#define PIN_LIGHT D1
-#define PIN_FAN D2
-#define PIN_AC D5
-#define PIN_TV D6
+GREEN LED
++ -> D9 through 220Ω
 
-#define PIN_CURTAIN_SERVO D7
-#define PIN_DOOR_SERVO D8
+YELLOW LED
++ -> D5 through 220Ω
 
-// ================= SERVO =================
-Servo curtainServo;
-Servo doorServo;
+RED LED
++ -> D8 through 220Ω
 
-const int CURTAIN_OPEN_ANGLE = 170;
-const int CURTAIN_CLOSE_ANGLE = 10;
+HC05
 
-const int DOOR_LOCK_ANGLE = 170;
-const int DOOR_UNLOCK_ANGLE = 10;
+TX -> D10
+RX -> D11 (Voltage Divider Recommended)
 
-// ================= MQTT =================
-WiFiClient wifiClient;
-WiFiClientSecure secureClient;
-PubSubClient mqttClient;
+====================================================================
+*/
 
-// ================= STATES =================
-bool lightOn = false;
-bool fanOn = false;
-bool acOn = false;
-bool tvOn = false;
+#include <NewPing.h>
+#include <SoftwareSerial.h>
+#include <EEPROM.h>
 
-bool curtainsOpen = false;
-bool doorLocked = true;
+// ======================================================
+// PINS
+// ======================================================
 
-int fanLevel = 0;
-int acLevel = 0;
-int acTempC = 24;
+#define TRIG_PIN      7
+#define ECHO_PIN      6
 
-// =====================================================
+#define BUZZER_PIN    3
 
-void applyOutputs() {
+#define RELAY_PIN     4
 
-  digitalWrite(PIN_LIGHT, lightOn ? HIGH : LOW);
-  digitalWrite(PIN_TV, tvOn ? HIGH : LOW);
+#define GREEN_LED     9
+#define YELLOW_LED    5
+#define RED_LED       8
 
-  // PWM
-  analogWrite(PIN_FAN, fanOn ? fanLevel : 0);
-  analogWrite(PIN_AC, acOn ? acLevel : 0);
+#define BT_RX         10
+#define BT_TX         11
 
-  curtainServo.write(
-    curtainsOpen ?
-    CURTAIN_OPEN_ANGLE :
-    CURTAIN_CLOSE_ANGLE
-  );
+// ======================================================
+// SETTINGS
+// ======================================================
 
-  doorServo.write(
-    doorLocked ?
-    DOOR_LOCK_ANGLE :
-    DOOR_UNLOCK_ANGLE
-  );
-}
+#define MAX_DISTANCE      200
 
-// =====================================================
+float TANK_HEIGHT = 20.0;
 
-void publishStatus(String status) {
+float WARNING_LEVEL = 50.0;
+float DANGER_LEVEL  = 80.0;
 
-  StaticJsonDocument<512> doc;
+unsigned long BUZZER_DELAY = 5000;
+unsigned long PUMP_TIMEOUT = 30000;
 
-  doc["status"] = status;
+// ======================================================
+// OBJECTS
+// ======================================================
 
-  doc["light_on"] = lightOn;
-  doc["fan_on"] = fanOn;
-  doc["fan_level"] = fanLevel;
+NewPing sonar(TRIG_PIN,ECHO_PIN,MAX_DISTANCE);
 
-  doc["ac_on"] = acOn;
-  doc["ac_level"] = acLevel;
-  doc["ac_temp_c"] = acTempC;
+SoftwareSerial BT(BT_RX,BT_TX);
 
-  doc["tv_on"] = tvOn;
+// ======================================================
+// VARIABLES
+// ======================================================
 
-  doc["curtains_open"] = curtainsOpen;
-  doc["door_locked"] = doorLocked;
+float distanceCM = 0;
+float waterDepth = 0;
+float levelPercent = 0;
 
-  char payload[512];
+bool alarmTriggered = false;
+bool relayRunning = false;
 
-  serializeJson(doc, payload);
+unsigned long alarmStartTime = 0;
+unsigned long relayStartTime = 0;
 
-  mqttClient.publish(TOPIC_STATUS, payload);
-}
+unsigned long previousSensorRead = 0;
+unsigned long previousBluetoothSend = 0;
+unsigned long previousSerialPrint = 0;
 
-// =====================================================
+// ======================================================
+// FILTERED SENSOR
+// ======================================================
 
-void applyAction(String action, int value) {
+float getFilteredDistance()
+{
+  float total = 0;
+  int validCount = 0;
 
-  action.toLowerCase();
+  for(int i=0;i<15;i++)
+  {
+    float reading = sonar.ping_cm();
 
-  // LIGHT
-  if (action == "light_on") {
-    lightOn = true;
-  }
-
-  else if (action == "light_off") {
-    lightOn = false;
-  }
-
-  // FAN
-  else if (action == "fan_on") {
-
-    fanOn = true;
-
-    if (value > 0) {
-      fanLevel = value;
+    if(reading > 0)
+    {
+      total += reading;
+      validCount++;
     }
 
-    if (fanLevel == 0) {
-      fanLevel = 700;
-    }
+    delay(15);
   }
 
-  else if (action == "fan_off") {
-    fanOn = false;
-    fanLevel = 0;
+  if(validCount == 0)
+  {
+    return -1;
   }
 
-  // AC
-  else if (action == "ac_on") {
-
-    acOn = true;
-
-    if (value > 0) {
-      acLevel = value;
-    }
-
-    if (acLevel == 0) {
-      acLevel = 700;
-    }
-  }
-
-  else if (action == "ac_off") {
-    acOn = false;
-    acLevel = 0;
-  }
-
-  // TV
-  else if (action == "tv_on") {
-    tvOn = true;
-  }
-
-  else if (action == "tv_off") {
-    tvOn = false;
-  }
-
-  // CURTAIN
-  else if (action == "curtain_open") {
-    curtainsOpen = true;
-  }
-
-  else if (action == "curtain_close") {
-    curtainsOpen = false;
-  }
-
-  // DOOR
-  else if (action == "door_lock") {
-    doorLocked = true;
-  }
-
-  else if (action == "door_unlock") {
-    doorLocked = false;
-  }
-
-  // ALL ON
-  else if (action == "all_on") {
-
-    lightOn = true;
-    fanOn = true;
-    acOn = true;
-    tvOn = true;
-
-    curtainsOpen = true;
-    doorLocked = false;
-
-    fanLevel = 700;
-    acLevel = 700;
-  }
-
-  // ALL OFF
-  else if (action == "all_off") {
-
-    lightOn = false;
-    fanOn = false;
-    acOn = false;
-    tvOn = false;
-
-    curtainsOpen = false;
-    doorLocked = true;
-
-    fanLevel = 0;
-    acLevel = 0;
-  }
-
-  applyOutputs();
-
-  publishStatus(action);
+  return total / validCount;
 }
 
-// =====================================================
+// ======================================================
+// LED CONTROL
+// ======================================================
 
-void mqttCallback(char* topic, byte* payload, unsigned int length) {
-
-  StaticJsonDocument<256> doc;
-
-  DeserializationError error =
-    deserializeJson(doc, payload, length);
-
-  if (error) {
-    return;
-  }
-
-  String action = doc["action"] | "";
-  int value = doc["value"] | -1;
-
-  Serial.println(action);
-
-  applyAction(action, value);
+void setGreen()
+{
+  digitalWrite(GREEN_LED,HIGH);
+  digitalWrite(YELLOW_LED,LOW);
+  digitalWrite(RED_LED,LOW);
 }
 
-// =====================================================
+void setYellow()
+{
+  digitalWrite(GREEN_LED,LOW);
+  digitalWrite(YELLOW_LED,HIGH);
+  digitalWrite(RED_LED,LOW);
+}
 
-void connectWiFi() {
+void setRed()
+{
+  digitalWrite(GREEN_LED,LOW);
+  digitalWrite(YELLOW_LED,LOW);
+  digitalWrite(RED_LED,HIGH);
+}
 
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+// ======================================================
+// BLUETOOTH DATA
+// ======================================================
 
-  Serial.print("Connecting WiFi");
+void sendBluetoothData()
+{
+  BT.print("Depth=");
+  BT.print(waterDepth,1);
 
-  while (WiFi.status() != WL_CONNECTED) {
+  BT.print(",Level=");
+  BT.print(levelPercent,1);
 
-    delay(500);
-    Serial.print(".");
-  }
+  BT.print(",Pump=");
 
+  if(relayRunning)
+    BT.print("ON");
+  else
+    BT.print("OFF");
+
+  BT.print(",Threshold=");
+  BT.println(DANGER_LEVEL);
+}
+
+// ======================================================
+// SERIAL DASHBOARD
+// ======================================================
+
+void printDashboard()
+{
   Serial.println();
-  Serial.println("WiFi Connected");
+  Serial.println("===================================");
+
+  Serial.print("Distance      : ");
+  Serial.print(distanceCM);
+  Serial.println(" cm");
+
+  Serial.print("Water Depth   : ");
+  Serial.print(waterDepth);
+  Serial.println(" cm");
+
+  Serial.print("Tank Level    : ");
+  Serial.print(levelPercent);
+  Serial.println(" %");
+
+  Serial.print("Pump Status   : ");
+
+  if(relayRunning)
+    Serial.println("ON");
+  else
+    Serial.println("OFF");
+
+  Serial.print("Alarm Status  : ");
+
+  if(alarmTriggered)
+    Serial.println("ACTIVE");
+  else
+    Serial.println("NORMAL");
+
+  Serial.println("===================================");
 }
 
-// =====================================================
+// ======================================================
+// SENSOR ERROR
+// ======================================================
 
-void connectMQTT() {
+void sensorError()
+{
+  noTone(BUZZER_PIN);
 
-  while (!mqttClient.connected()) {
+  digitalWrite(RELAY_PIN,LOW);
 
-    Serial.print("Connecting MQTT...");
+  digitalWrite(GREEN_LED,LOW);
+  digitalWrite(YELLOW_LED,LOW);
 
-    String clientId =
-      "NodeMCU-" + String(ESP.getChipId());
+  digitalWrite(RED_LED,HIGH);
 
-    bool status;
+  tone(BUZZER_PIN,1000,500);
 
-    if (MQTT_USE_TLS) {
+  Serial.println("Sensor Error");
 
-      secureClient.setInsecure();
+  BT.println("ERROR:SENSOR");
+}
 
-      status =
-        mqttClient.connect(
-          clientId.c_str(),
-          MQTT_USER,
-          MQTT_PASSWORD
-        );
+// ======================================================
+// BLUETOOTH COMMANDS
+// ======================================================
+
+void readBluetoothCommands()
+{
+  if(BT.available())
+  {
+    String command = BT.readStringUntil('\n');
+
+    command.trim();
+
+    if(command.startsWith("TH="))
+    {
+      float newValue =
+      command.substring(3).toFloat();
+
+      if(newValue > 10 &&
+         newValue <= 100)
+      {
+        DANGER_LEVEL = newValue;
+
+        EEPROM.put(0,DANGER_LEVEL);
+
+        BT.println("Threshold Updated");
+      }
     }
 
-    else {
+    if(command == "PUMPON")
+    {
+      digitalWrite(RELAY_PIN,HIGH);
+      relayRunning = true;
+      relayStartTime = millis();
 
-      status =
-        mqttClient.connect(
-          clientId.c_str(),
-          MQTT_USER,
-          MQTT_PASSWORD
-        );
+      BT.println("Pump ON");
     }
 
-    if (status) {
+    if(command == "PUMPOFF")
+    {
+      digitalWrite(RELAY_PIN,LOW);
+      relayRunning = false;
 
-      Serial.println("Connected");
-
-      mqttClient.subscribe(TOPIC_CONTROL);
-
-      publishStatus("online");
-    }
-
-    else {
-
-      Serial.print("Failed: ");
-      Serial.println(mqttClient.state());
-
-      delay(3000);
+      BT.println("Pump OFF");
     }
   }
 }
 
-// =====================================================
+// ======================================================
+// SETUP
+// ======================================================
 
-void setup() {
+void setup()
+{
+  Serial.begin(9600);
 
-  Serial.begin(115200);
+  BT.begin(9600);
 
-  pinMode(PIN_LIGHT, OUTPUT);
-  pinMode(PIN_TV, OUTPUT);
+  pinMode(BUZZER_PIN,OUTPUT);
 
-  pinMode(PIN_FAN, OUTPUT);
-  pinMode(PIN_AC, OUTPUT);
+  pinMode(RELAY_PIN,OUTPUT);
 
-  analogWriteRange(1023);
+  pinMode(GREEN_LED,OUTPUT);
+  pinMode(YELLOW_LED,OUTPUT);
+  pinMode(RED_LED,OUTPUT);
 
-  curtainServo.attach(PIN_CURTAIN_SERVO);
-  doorServo.attach(PIN_DOOR_SERVO);
+  digitalWrite(RELAY_PIN,LOW);
 
-  applyOutputs();
+  EEPROM.get(0,DANGER_LEVEL);
 
-  connectWiFi();
-
-  if (MQTT_USE_TLS) {
-
-    secureClient.setInsecure();
-
-    mqttClient.setClient(secureClient);
+  if(isnan(DANGER_LEVEL) ||
+     DANGER_LEVEL < 60 ||
+     DANGER_LEVEL > 100)
+  {
+    DANGER_LEVEL = 80;
   }
 
-  else {
+  setGreen();
 
-    mqttClient.setClient(wifiClient);
-  }
-
-  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-
-  mqttClient.setCallback(mqttCallback);
+  Serial.println("SYSTEM INITIALIZED");
 }
 
-// =====================================================
+// ======================================================
+// LOOP
+// ======================================================
 
-void loop() {
+void loop()
+{
+  readBluetoothCommands();
 
-  if (!mqttClient.connected()) {
-    connectMQTT();
+  // SENSOR READ EVERY 500ms
+
+  if(millis() - previousSensorRead >= 500)
+  {
+    previousSensorRead = millis();
+
+    distanceCM = getFilteredDistance();
+
+    if(distanceCM < 0)
+    {
+      sensorError();
+      return;
+    }
+
+    waterDepth =
+      TANK_HEIGHT - distanceCM;
+
+    if(waterDepth < 0)
+      waterDepth = 0;
+
+    levelPercent =
+      (waterDepth / TANK_HEIGHT) * 100.0;
+
+    // ----------------------------------
+    // SAFE LEVEL
+    // ----------------------------------
+
+    if(levelPercent < WARNING_LEVEL)
+    {
+      setGreen();
+
+      noTone(BUZZER_PIN);
+
+      digitalWrite(RELAY_PIN,LOW);
+
+      alarmTriggered = false;
+      relayRunning = false;
+    }
+
+    // ----------------------------------
+    // WARNING LEVEL
+    // ----------------------------------
+
+    else if(levelPercent >= WARNING_LEVEL &&
+            levelPercent < DANGER_LEVEL)
+    {
+      setYellow();
+
+      noTone(BUZZER_PIN);
+
+      digitalWrite(RELAY_PIN,LOW);
+
+      alarmTriggered = false;
+      relayRunning = false;
+    }
+
+    // ----------------------------------
+    // DANGER LEVEL
+    // ----------------------------------
+
+    else
+    {
+      setRed();
+
+      if(!alarmTriggered)
+      {
+        alarmTriggered = true;
+
+        alarmStartTime = millis();
+
+        tone(BUZZER_PIN,2500);
+
+        Serial.println("WARNING LEVEL EXCEEDED");
+      }
+
+      if(millis() - alarmStartTime >= BUZZER_DELAY)
+      {
+        noTone(BUZZER_PIN);
+
+        digitalWrite(RELAY_PIN,HIGH);
+
+        if(!relayRunning)
+        {
+          relayRunning = true;
+
+          relayStartTime = millis();
+
+          Serial.println("PUMP ACTIVATED");
+        }
+      }
+    }
   }
 
-  mqttClient.loop();
+  // ----------------------------------
+  // PUMP SAFETY TIMER
+  // ----------------------------------
+
+  if(relayRunning)
+  {
+    if(millis() - relayStartTime >= PUMP_TIMEOUT)
+    {
+      digitalWrite(RELAY_PIN,LOW);
+
+      relayRunning = false;
+
+      Serial.println("Pump Safety Timeout");
+
+      BT.println("Pump Timeout");
+    }
+  }
+
+  // ----------------------------------
+  // BLUETOOTH UPDATE
+  // ----------------------------------
+
+  if(millis() - previousBluetoothSend >= 1000)
+  {
+    previousBluetoothSend = millis();
+
+    sendBluetoothData();
+  }
+
+  // ----------------------------------
+  // SERIAL DASHBOARD
+  // ----------------------------------
+
+  if(millis() - previousSerialPrint >= 2000)
+  {
+    previousSerialPrint = millis();
+
+    printDashboard();
+  }
 }
