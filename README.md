@@ -58,8 +58,13 @@ Typical wiring (Arduino Uno example):
 - Relay IN -> `RELAY_PIN` (e.g. D8)
 
 Photos and wiring diagram are in the `assets/` folder:
-- Project overview: [assets/overview.png](assets/overview.png)
-- Wiring diagram: [assets/wiring.png](assets/wiring.png)
+- project Overview: 
+
+![Project overview](assets/overview.png)
+
+- Wiring Diagram
+
+![Wiring diagram](assets/wiring.png)
 
 ## Pinout (example)
 - `TRIG_PIN` : digital output to trigger HC-SR04
