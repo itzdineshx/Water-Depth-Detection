@@ -1,98 +1,133 @@
 # Water-Depth-Detection
-IoT-Based Water Depth Monitoring & Automatic Control System
+IoT Water Depth Monitoring & Automatic Pump Control
 
 ![Release](https://img.shields.io/github/v/release/itzdineshx/Water-Depth-Detection?style=flat-square)
 ![License](https://img.shields.io/github/license/itzdineshx/Water-Depth-Detection?style=flat-square)
 ![Issues](https://img.shields.io/github/issues/itzdineshx/Water-Depth-Detection?style=flat-square)
-![Repo size](https://img.shields.io/github/repo-size/itzdineshx/Water-Depth-Detection?style=flat-square)
-![Last commit](https://img.shields.io/github/last-commit/itzdineshx/Water-Depth-Detection?style=flat-square)
 
-**Project:** An Arduino-based system that measures water depth using an ultrasonic sensor, logs/communicates readings, and controls a pump or valve automatically when thresholds are crossed.
+An easy-to-adapt Arduino/ESP project that measures water level using an ultrasonic sensor (HC-SR04 or similar), logs telemetry, and automatically controls a pump or valve via a relay or MOSFET.
 
-**Table of Contents**
-- **Overview**
-- **Features**
-- **Hardware**
-- **Wiring & Photos**
-- **Software**
-- **Architecture**
-- **Getting Started**
-- **Usage**
-- **Contributing & Images**
+**Contents**
+- Overview
+- Features
+- Quick Start
+- Hardware & Wiring
+- Configuration
+- Telemetry (Serial / MQTT)
+- Tips, Filtering & Hysteresis
+- Troubleshooting
+- Contributing
 
-**Overview**
+## Overview
 
-This project demonstrates a compact water-level monitoring and control system using an ultrasonic distance sensor (e.g., HC-SR04) and an Arduino-compatible microcontroller. It can drive a relay for a pump or provide readings to a connected display, logger, or cloud service.
+The microcontroller reads distance from the ultrasonic sensor, converts it to a water depth (based on tank geometry), and compares it to configured thresholds. When thresholds are crossed the controller activates or deactivates a relay to control a pump or valve. The sketch also supports serial logging and optional MQTT telemetry for remote monitoring.
 
-**Features**
-- Real-time water depth measurement using ultrasonic sensing
-- Threshold-based automatic pump/valve control
-- Simple Arduino sketch ([water-depth.ino](water-depth.ino)) that is easy to adapt
-- Optional telemetry to MQTT/cloud or serial logging
+## Features
+- Real-time depth measurement using HC-SR04 or compatible sensors
+- Threshold-based automatic pump/valve control with hysteresis
+- Configurable pins, tank geometry, and thresholds
+- Serial logging and optional MQTT publishing
+- Minimal dependencies — single-file Arduino sketch (`water-depth.ino`)
 
-**Hardware**
-- Microcontroller: Arduino Uno / Nano / ESP8266 / ESP32 (adjust code for ESP boards)
-- Sensor: HC-SR04 ultrasonic distance sensor (or similar)
-- Relay module to control pump or valve (or MOSFET for low-voltage pumps)
-- Power supply appropriate for pump and controller
-- Wires, protoboard or PCB, enclosure
+## Quick Start
 
-**Wiring & Photos**
+Requirements:
+- Arduino Uno/Nano or ESP8266/ESP32
+- HC-SR04 (or similar)
+- Relay module or MOSFET rated for your pump
+- Arduino IDE or PlatformIO
 
-Included project images (photo and the wiring/connection diagram) are shown below.
+Steps:
+1. Open `water-depth.ino` in the Arduino IDE.
+2. Edit pin definitions and thresholds at the top of the sketch to match your wiring and tank dimensions.
+3. Select the appropriate board and upload.
+4. Open the Serial Monitor (baud configured in the sketch) to see live readings.
 
-![Project Overview](assets/overview.png)
+## Hardware & Wiring
 
-![Connection Diagram / Wiring](assets/wiring.png)
+Recommended components:
+- MCU: Arduino Uno / Nano / ESP8266 / ESP32
+- Sensor: HC-SR04 ultrasonic module
+- Switch: Relay module or logic-level MOSFET + flyback protection for pumps
 
-**Software**
+Typical wiring (Arduino Uno example):
+- Vcc (HC-SR04) -> 5V
+- GND (HC-SR04) -> GND
+- Trig -> `TRIG_PIN` (e.g. D7)
+- Echo -> `ECHO_PIN` (e.g. D6) (use voltage divider if running 3.3V MCU)
+- Relay IN -> `RELAY_PIN` (e.g. D8)
 
-The Arduino sketch is in [water-depth.ino](water-depth.ino). Key configuration points:
-- Define the trigger/echo pins for the ultrasonic sensor
-- Set the relay control pin and active state
-- Configure depth thresholds (e.g., 'low' and 'high' water levels)
-- (Optional) Enable serial output or MQTT publishing for telemetry
+Photos and wiring diagram are in the `assets/` folder:
+- Project overview: [assets/overview.png](assets/overview.png)
+- Wiring diagram: [assets/wiring.png](assets/wiring.png)
 
-**Architecture**
+## Pinout (example)
+- `TRIG_PIN` : digital output to trigger HC-SR04
+- `ECHO_PIN` : digital input to read echo pulse
+- `RELAY_PIN`: digital output driving relay (active HIGH/LOW configurable)
 
-High-level flow (Mermaid):
+## Configuration
 
-```mermaid
-flowchart LR
-	Sensor[Ultrasonic Sensor\n(HC-SR04)]
-	MCU[MCU\n(Arduino)]
-	Relay[Relay / Pump Control]
-	Logger[Serial / SD / MQTT]
-	UI[Mobile / Web App (optional)]
+Edit the top of `water-depth.ino` to set:
+- `TRIG_PIN`, `ECHO_PIN`, `RELAY_PIN`
+- Tank geometry: sensor height from top and distance-to-bottom to compute depth
+- `LOW_THRESHOLD` and `HIGH_THRESHOLD` (in cm) for control logic
+- `RELAY_ACTIVE_HIGH` boolean if your relay is active high
+- Optional: MQTT broker credentials and publish topics
 
-	Sensor --> MCU
-	MCU --> Relay
-	MCU --> Logger
-	Logger --> UI
+Example configuration snippet in the sketch:
+
+```cpp
+// Pins
+const int TRIG_PIN = 7;
+const int ECHO_PIN = 6;
+const int RELAY_PIN = 8;
+
+// Tank geometry (cm)
+const float SENSOR_HEIGHT_CM = 50.0; // distance from sensor to bottom
+
+// Control thresholds (cm)
+const float HIGH_THRESHOLD = 45.0; // start pump when depth >= this
+const float LOW_THRESHOLD  = 20.0; // stop pump when depth <= this
+
+// Relay polarity
+const bool RELAY_ACTIVE_HIGH = true;
 ```
 
-Notes:
-- The MCU reads distance from the sensor, calculates depth, and compares it to configured thresholds. When limits are exceeded, it toggles the relay to run/stop a pump.
-- Replace `Logger` with an MQTT broker or cloud endpoint for remote monitoring.
+## Telemetry
 
-**Getting Started**
+Serial: The sketch logs periodic depth measurements and relay state to Serial for debugging.
 
-1. Install the Arduino IDE or PlatformIO.
-2. Open the sketch: [water-depth.ino](water-depth.ino).
-3. Edit pins and thresholds near the top of the sketch to match your wiring and tank geometry.
-4. Select the correct board and port in the IDE and upload the sketch.
+MQTT (optional): On ESP boards you can enable MQTT publishing. Set broker, topic, and credentials inside the sketch, then enable the `#define USE_MQTT` block.
 
-Example: basic serial output to verify sensor readings
+## Filtering & Hysteresis
+- Filtering: apply a small moving average or median filter to reduce spurious readings caused by splashes or noise.
+- Hysteresis: use separate `HIGH_THRESHOLD` and `LOW_THRESHOLD` so the pump doesn't rapidly toggle when depth hovers around a boundary.
 
-1. Open the Serial Monitor at the baud rate defined in the sketch.
-2. Observe distance/depth readings and test relay activation by simulating depth values.
+## Troubleshooting
+- Incorrect readings: ensure the sensor is mounted perpendicular to water surface and clear of obstructions.
+- Echo pin floating on 3.3V boards: use a voltage divider or a logic-level shifter between HC-SR04 echo (5V) and MCU input.
+- Relay chatter: add a short delay after switching and verify power supply stability for the relay and pump.
 
-**Usage Tips**
-- Secure the ultrasonic sensor so it's orthogonal to the water surface to avoid false readings.
-- Add filtering (median or moving average) if readings fluctuate.
-- Add hysteresis to the pump control logic to avoid rapid on/off cycling.
+## Example Behavior
+- At boot the sketch samples the sensor and reports depth to Serial.
+- If depth >= `HIGH_THRESHOLD` the relay is activated to start the pump.
+- Pump runs until depth <= `LOW_THRESHOLD`, then the relay is deactivated.
 
-**Contributing**
+## Files
+- `water-depth.ino` — main Arduino sketch (open and edit the configuration section first)
+- `assets/` — wiring diagram and photos
 
-- Contributions welcome — open issues or PRs.
-- To add or replace images, include them at the repository root or in an `assets/` folder and update the README image paths accordingly.
+## Contributing
+Contributions welcome. Open an issue or PR. For documentation or wiring updates, add images into the `assets/` folder and reference them from this README.
+
+## License & Credits
+This project is provided under the MIT License. See [LICENSE](LICENSE) if present.
+
+---
+If you'd like, I can also:
+- add a short annotated excerpt from `water-depth.ino` showing the configuration block
+- create a minimal MQTT example
+- add a diagram legend for the wiring image
+
+If any of those sound good, tell me which and I'll proceed.
